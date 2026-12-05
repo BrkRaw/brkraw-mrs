@@ -2,7 +2,8 @@ name: Release On Merge
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -29,13 +30,8 @@ jobs:
           # Default outputs
           echo "changed=false" >> "$GITHUB_OUTPUT"
 
-          # Only proceed for merge commits ("Merge pull request ...")
-          if [[ "${{ github.event.head_commit.message }}" != Merge\ pull\ request* ]]; then
-            echo "Not a merge commit. Skipping."
-            exit 0
-          fi
-
-          # Find the PR associated with this merge commit and ensure it has the 'release' label.
+          # Find the PR associated with this pushed commit (merge, squash or rebase)
+          # and ensure it has the 'release' label.
           api="https://api.github.com/repos/${REPO}/commits/${SHA}/pulls"
           pr_json=$(curl -fsSL \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -84,6 +80,9 @@ jobs:
           fi
 
           # Check whether version file changed in this push
+          if [[ "${BEFORE}" =~ ^0+$ ]]; then
+            BEFORE="${SHA}^"
+          fi
           if ! git diff --name-only "${BEFORE}" "${SHA}" | grep -q '^pyproject.toml$'; then
             echo "pyproject.toml not changed. Skipping."
             exit 0
@@ -100,6 +99,12 @@ jobs:
           print(match.group(1))
           PY
           )
+
+          # main keeps only final releases: never tag a prerelease from main.
+          if [[ "${GITHUB_REF_NAME}" == "main" ]] && [[ ! "${version}" =~ ^v?[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "Version ${version} is a prerelease on main. Skipping."
+            exit 0
+          fi
 
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "value=$version" >> "$GITHUB_OUTPUT"
