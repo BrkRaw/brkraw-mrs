@@ -9,6 +9,7 @@ first-party BrkRaw hook.
 - Detects single-voxel MRS scans (PRESS, STEAM, SLASER) from ParaVision metadata
 - Reads spectroscopy data from `fid` or `rawdata.job0`
 - Converts data to NIfTI-MRS (NIfTI-2 preferred) with JSON header extensions
+- Every NIfTI-MRS output (metabolite and `reference=true`) carries the header-extension key `SourceDataSHA256`, the SHA-256 of the source samples before processing, for comparing files by hand.
 
 The goal is to make single-voxel MRS data usable within standard MRI analysis
 workflows supported by BrkRaw.

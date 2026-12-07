@@ -8,6 +8,7 @@ Changes since 0.3.0rc2
 - Error: a scan with no stored reference raises "No embedded water reference stored in <scan> (PVM_RefScanYN <value>)." naming the scan.
 - brkraw writes the water reference stored in the scan as is; it does not check where or when it was acquired.
 - Requires brkraw with the JCAMP repeat-token fix (0.6.1rc5).
+- New: every NIfTI-MRS output (metabolite and `reference=true`) carries the header-extension key `SourceDataSHA256`, the SHA-256 of the source samples before processing (complex128, little endian, stored order), for comparing files by hand. brkraw does not compare it.
 - Unchanged: metabolite conversion without the `reference` argument.
 
 # Release v0.3.0rc2
