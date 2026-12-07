@@ -1,3 +1,15 @@
+# Release v0.3.0rc3
+
+Date: unreleased
+Changes since 0.3.0rc2
+
+- New: hook argument `reference` on the mrs hook. `brkraw convert ... -H mrs:reference=true` writes the water reference stored in the scan instead of the metabolite signal (default false). The NIfTI-MRS output has WaterSuppressed false.
+- Sources: the method parameter PVM_RefScan (per receiver, with a coil dimension) is read first; when it is absent, pdata/<reco>/fid_refscan.64 (receiver-combined) is used.
+- Error: a scan with no stored reference raises "No embedded water reference stored in <scan> (PVM_RefScanYN <value>)." naming the scan.
+- brkraw writes the water reference stored in the scan as is; it does not check where or when it was acquired.
+- Requires brkraw with the JCAMP repeat-token fix (0.6.1rc5).
+- Unchanged: metabolite conversion without the `reference` argument.
+
 # Release v0.3.0rc2
 
 Date: 2026-12-06

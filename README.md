@@ -43,6 +43,10 @@ brkraw convert \
   --sidecar
 ```
 
+## Water reference
+
+To write the water reference stored in the scan instead of the metabolite signal, pass the hook argument `reference=true` (`brkraw convert ... -H mrs:reference=true`). See `src/brkraw_mrs/docs/hook.md` for the sources and errors.
+
 ## Support
 
 Tested with Bruker ParaVision standard datasets:
