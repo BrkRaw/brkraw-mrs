@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 from datetime import datetime
 from types import MethodType
 from typing import Any, Callable, Dict, Optional, Tuple, cast
@@ -87,9 +88,6 @@ def _points_prior_to_echo(method: Any, acqp: Any) -> int:
             return int(dig_shift)
         except Exception:
             pass
-    sw_version = strip_bruker_string(getattr(acqp, "ACQ_sw_version", None) if acqp else None) or ""
-    if "360.1.1" not in sw_version:
-        return 0
     rx_filter = getattr(acqp, "ACQ_RxFilterInfo", None) if acqp else None
     if rx_filter is None:
         return 0
@@ -101,7 +99,7 @@ def _points_prior_to_echo(method: Any, acqp: Any) -> int:
         except Exception:
             return 0
     try:
-        return int(round(float(candidate)))
+        return max(0, int(math.floor(float(candidate))))
     except Exception:
         return 0
 
@@ -195,33 +193,18 @@ def _infer_dims(total_complex: int, points_candidates: list, averages: Optional[
 
 
 def _reshape_with_hypotheses(data: np.ndarray, dims: Dict[str, int]) -> Tuple[np.ndarray, Tuple[str, ...]]:
-    points = dims["points"]
-    averages = dims["averages"]
-    dynamics = dims["dynamics"]
-    coils = dims["coils"]
+    """Reshape raw samples stored points-fastest (points, coils, averages, repetitions).
 
-    orders = [
-        ("points", "averages", "dynamics", "coils"),
-        ("points", "dynamics", "averages", "coils"),
-        ("points", "averages", "coils", "dynamics"),
-        ("points", "coils", "averages", "dynamics"),
-    ]
-    dim_map = {
-        "points": points,
-        "averages": averages,
-        "dynamics": dynamics,
-        "coils": coils,
-    }
-
-    for order in orders:
-        shape = tuple(dim_map[name] for name in order)
-        if np.prod(shape) != data.size:
-            continue
-        try:
-            return data.reshape(shape), order
-        except Exception:
-            continue
-    raise ValueError("Unable to reshape data to expected dimensions.")
+    The result keeps the axes (points, averages, dynamics, coils).
+    """
+    file_order = ("points", "coils", "averages", "dynamics")
+    out_order = ("points", "averages", "dynamics", "coils")
+    shape = tuple(int(dims[name]) for name in file_order)
+    if int(np.prod(shape)) != data.size:
+        raise ValueError("Unable to reshape data to expected dimensions.")
+    arr = data.reshape(shape, order="F")
+    perm = tuple(file_order.index(name) for name in out_order)
+    return np.ascontiguousarray(arr.transpose(perm)), out_order
 
 
 def _metadata_from_scan(scan: Any) -> Dict[str, Any]:
@@ -393,8 +376,12 @@ def _apply_dim_tags(hdr_ext: Hdr_Ext, dim_names: Tuple[str, ...]) -> None:
         "dynamics": "DIM_DYN",
         "coils": "DIM_COIL",
     }
+    used = set()
     for idx, name in enumerate(dim_names[1:], start=0):
         tag = tag_map.get(name, f"DIM_USER_{idx}")
+        if tag in used:
+            tag = f"DIM_USER_{idx}"
+        used.add(tag)
         hdr_ext.set_dim_info(idx, tag)
 
 
