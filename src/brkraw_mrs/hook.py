@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import inspect
 import logging
+import math
 from datetime import datetime
 from types import MethodType
-from typing import Any, Dict, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Optional, Tuple, cast
 from importlib import resources
 
 import numpy as np
@@ -18,6 +21,29 @@ from brkraw.resolver import datatype as datatype_resolver
 from .transforms.mrs import strip_bruker_string, first
 
 logger = logging.getLogger("brkraw-mrs")
+
+
+SOURCE_HASH_KEY = "SourceDataSHA256"
+SOURCE_HASH_DESC = (
+    "SHA-256 of the source samples before processing (complex128, little endian, "
+    "stored order); equal values mean identical source data"
+)
+
+
+def _source_hash(real: np.ndarray, imag: np.ndarray) -> str:
+    """SHA-256 of the samples as read, as C-contiguous little-endian complex128."""
+    arr = np.empty(real.shape, dtype="<c16")
+    arr.real = real
+    arr.imag = imag
+    return hashlib.sha256(np.ascontiguousarray(arr).tobytes()).hexdigest()
+
+
+def _store_hash(scan: Any, reco_id: Optional[int], metadata: Dict[str, Any]) -> None:
+    hashes = getattr(scan, "_mrs_source_hash", None)
+    if not isinstance(hashes, dict):
+        hashes = {}
+    hashes[reco_id] = metadata.pop("_source_hash", None)
+    scan._mrs_source_hash = hashes
 
 
 def _select_raw_file(scan: Any):
@@ -86,9 +112,6 @@ def _points_prior_to_echo(method: Any, acqp: Any) -> int:
             return int(dig_shift)
         except Exception:
             pass
-    sw_version = strip_bruker_string(getattr(acqp, "ACQ_sw_version", None) if acqp else None) or ""
-    if "360.1.1" not in sw_version:
-        return 0
     rx_filter = getattr(acqp, "ACQ_RxFilterInfo", None) if acqp else None
     if rx_filter is None:
         return 0
@@ -100,7 +123,7 @@ def _points_prior_to_echo(method: Any, acqp: Any) -> int:
         except Exception:
             return 0
     try:
-        return int(round(float(candidate)))
+        return max(0, int(math.floor(float(candidate))))
     except Exception:
         return 0
 
@@ -194,33 +217,18 @@ def _infer_dims(total_complex: int, points_candidates: list, averages: Optional[
 
 
 def _reshape_with_hypotheses(data: np.ndarray, dims: Dict[str, int]) -> Tuple[np.ndarray, Tuple[str, ...]]:
-    points = dims["points"]
-    averages = dims["averages"]
-    dynamics = dims["dynamics"]
-    coils = dims["coils"]
+    """Reshape raw samples stored points-fastest (points, coils, averages, repetitions).
 
-    orders = [
-        ("points", "averages", "dynamics", "coils"),
-        ("points", "dynamics", "averages", "coils"),
-        ("points", "averages", "coils", "dynamics"),
-        ("points", "coils", "averages", "dynamics"),
-    ]
-    dim_map = {
-        "points": points,
-        "averages": averages,
-        "dynamics": dynamics,
-        "coils": coils,
-    }
-
-    for order in orders:
-        shape = tuple(dim_map[name] for name in order)
-        if np.prod(shape) != data.size:
-            continue
-        try:
-            return data.reshape(shape), order
-        except Exception:
-            continue
-    raise ValueError("Unable to reshape data to expected dimensions.")
+    The result keeps the axes (points, averages, dynamics, coils).
+    """
+    file_order = ("points", "coils", "averages", "dynamics")
+    out_order = ("points", "averages", "dynamics", "coils")
+    shape = tuple(int(dims[name]) for name in file_order)
+    if int(np.prod(shape)) != data.size:
+        raise ValueError("Unable to reshape data to expected dimensions.")
+    arr = data.reshape(shape, order="F")
+    perm = tuple(file_order.index(name) for name in out_order)
+    return np.ascontiguousarray(arr.transpose(perm)), out_order
 
 
 def _metadata_from_scan(scan: Any) -> Dict[str, Any]:
@@ -237,6 +245,31 @@ def _metadata_from_scan(scan: Any) -> Dict[str, Any]:
         metadata["ConversionTime"] = datetime.now().isoformat(sep="T", timespec="milliseconds")
 
     return metadata
+
+
+def _call_supported(func: Callable[..., Any], **kwargs: Any) -> Any:
+    """Call ``func`` with only the keyword arguments it accepts.
+
+    brkraw 0.6.0 removed ``context_map`` from ``get_metadata``; 0.5.x still
+    has it. A keyword ``func`` does not take is dropped when it is ``None``
+    and is an error otherwise (like a direct call would be).
+    """
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return func(**kwargs)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return func(**kwargs)
+    kept = {}
+    rejected = []
+    for key, value in kwargs.items():
+        if key in params:
+            kept[key] = value
+        elif value is not None:
+            rejected.append(key)
+    if rejected:
+        raise TypeError("unsupported keyword argument(s): " + ", ".join(sorted(rejected)))
+    return func(**kept)
 
 
 def _cache_metadata(scan: Any, metadata: Dict[str, Any], reco_id: Optional[int]) -> None:
@@ -270,7 +303,9 @@ def _cache_metadata(scan: Any, metadata: Dict[str, Any], reco_id: Optional[int])
             and cache_key in cache
         ):
             return cache[cache_key]
-        return original_get_metadata(
+        # brkraw 0.6.0's get_metadata has no context_map (0.5.x has one)
+        return _call_supported(
+            original_get_metadata,
             reco_id=reco_id,
             spec=spec,
             context_map=context_map,
@@ -329,6 +364,11 @@ def _build_hdr_ext(metadata: Dict[str, Any]) -> Tuple[Hdr_Ext, float]:
         hdr_ext.set_standard_def("OriginalFile", metadata["OriginalFile"])
     if metadata.get("kSpace") is not None:
         hdr_ext.set_standard_def("kSpace", metadata["kSpace"])
+    if metadata.get("WaterSuppressed") is not None:
+        try:
+            hdr_ext.set_standard_def("WaterSuppressed", bool(metadata["WaterSuppressed"]))
+        except Exception:
+            hdr_ext.set_user_def("WaterSuppressed", bool(metadata["WaterSuppressed"]), "Water suppression applied")
 
     conversion_software = metadata.get("ConversionSoftware")
     if conversion_software is not None:
@@ -365,8 +405,12 @@ def _apply_dim_tags(hdr_ext: Hdr_Ext, dim_names: Tuple[str, ...]) -> None:
         "dynamics": "DIM_DYN",
         "coils": "DIM_COIL",
     }
+    used = set()
     for idx, name in enumerate(dim_names[1:], start=0):
         tag = tag_map.get(name, f"DIM_USER_{idx}")
+        if tag in used:
+            tag = f"DIM_USER_{idx}"
+        used.add(tag)
         hdr_ext.set_dim_info(idx, tag)
 
 
@@ -398,8 +442,12 @@ def _unwrap_single(value: Any, label: str) -> Any:
     return value
 
 
-def get_dataobj(self, reco_id: Optional[int] = None):
-    data, dim_order, metadata = _load_mrs_data(self)
+def get_dataobj(self, reco_id: Optional[int] = None, reference: bool = False):
+    if reference:
+        data, dim_order, metadata = _load_reference_data(self, reco_id)
+    else:
+        data, dim_order, metadata = _load_mrs_data(self)
+    _store_hash(self, reco_id, metadata)
     _cache_metadata(self, metadata, reco_id)
     _cache_dim_order(self, dim_order, reco_id)
     self._mrs_last_reco_id = reco_id
@@ -425,6 +473,7 @@ def convert(self, dataobj, affine, **kwargs):
     if dim_order is None:
         logger.warning("MRS dim order cache missing; reloading MRS data.")
         _, dim_order, metadata = _load_mrs_data(self)
+        _store_hash(self, reco_id, metadata)
         _cache_metadata(self, metadata, reco_id)
         _cache_dim_order(self, dim_order, reco_id)
     else:
@@ -438,6 +487,10 @@ def convert(self, dataobj, affine, **kwargs):
 
     hdr_ext, dwell = _build_hdr_ext(metadata)
     _apply_dim_tags(hdr_ext, dim_order)
+    hashes = getattr(self, "_mrs_source_hash", None)
+    digest = hashes.get(reco_id) if isinstance(hashes, dict) else None
+    if digest is not None:
+        hdr_ext.set_user_def(SOURCE_HASH_KEY, digest, SOURCE_HASH_DESC)
 
     img = nib.nifti2.Nifti2Image(data, affine)
     header = img.header
@@ -489,6 +542,7 @@ def _load_mrs_data(scan: Any) -> Tuple[np.ndarray, Tuple[str, ...], Dict[str, An
 
     real = data[0::2]
     imag = data[1::2]
+    source_hash = _source_hash(real.astype(np.float64), imag.astype(np.float64))
     complex_data = real.astype(np.float32, copy=False) + 1j * imag.astype(np.float32, copy=False)
 
     points_default, points_candidates = _infer_points(method, acqp)
@@ -534,10 +588,110 @@ def _load_mrs_data(scan: Any) -> Tuple[np.ndarray, Tuple[str, ...], Dict[str, An
     data = np.expand_dims(data, axis=0)
 
     metadata = _metadata_from_scan(scan)
+    metadata["_source_hash"] = source_hash
     for key in ["ResonantNucleus", "SpectrometerFrequency", "SpectralWidth", "DwellTime", "EchoTime", "RepetitionTime"]:
         if key not in metadata or metadata[key] in (None, ""):
             logger.warning("Missing metadata key: %s", key)
 
+    return data.astype(np.complex64, copy=False), order, metadata
+
+
+def _scan_label(scan: Any) -> str:
+    return f"scan {getattr(scan, 'scan_id', '?')}"
+
+
+def _flat_floats(value: Any) -> Optional[np.ndarray]:
+    if value is None:
+        return None
+    try:
+        arr = np.asarray(value, dtype=float).reshape(-1)
+    except Exception:
+        return None
+    return arr if arr.size else None
+
+
+def _decode_complex_pairs(flat: np.ndarray) -> np.ndarray:
+    if flat.size % 2 != 0:
+        raise ValueError("Reference data length is not even; cannot form complex pairs.")
+    return (flat[0::2] + 1j * flat[1::2]).astype(np.complex64)
+
+
+def _read_refscan_fid(scan: Any, reco_id: Optional[int]) -> Optional[np.ndarray]:
+    reco = 1 if reco_id is None else int(reco_id)
+    obj = None
+    for rid in dict.fromkeys([reco, 1]):
+        try:
+            obj = scan[f"pdata/{rid}/fid_refscan.64"]
+        except Exception:
+            obj = None
+        if obj is not None:
+            break
+    if obj is None:
+        return None
+    raw = _read_bytes(obj)
+    if not raw:
+        return None
+    return np.frombuffer(raw, dtype="<f8")
+
+
+def _load_reference_data(
+    scan: Any, reco_id: Optional[int] = None
+) -> Tuple[np.ndarray, Tuple[str, ...], Dict[str, Any]]:
+    """Load the embedded water reference stored in the scan.
+
+    Source order: method PVM_RefScan (per receiver raw), then
+    pdata/<reco>/fid_refscan.64 (receiver-combined, float64).
+    """
+    method = getattr(scan, "method", None)
+    acqp = getattr(scan, "acqp", None)
+    label = _scan_label(scan)
+
+    points, _ = _infer_points(method, acqp)
+    points = int(points or 0)
+    ref_yn = strip_bruker_string(first(getattr(method, "PVM_RefScanYN", None) if method else None)) or ""
+
+    if ref_yn.lower().startswith("n"):
+        raise ValueError(f"No embedded water reference stored in {label} (PVM_RefScanYN {ref_yn}).")
+
+    ref_flat = _flat_floats(getattr(method, "PVM_RefScan", None) if method else None)
+    if ref_flat is not None and points > 0:
+        if ref_flat.size % (2 * points) != 0:
+            raise ValueError(
+                f"Embedded reference of {label} has {ref_flat.size} values, "
+                f"not a multiple of 2 x {points} points."
+            )
+        n_rx = ref_flat.size // (2 * points)
+        source_hash = _source_hash(ref_flat[0::2], ref_flat[1::2])
+        cplx = _decode_complex_pairs(ref_flat).reshape((n_rx, points))
+        arr = cplx.T  # (points, coils)
+        order: Tuple[str, ...] = ("points", "coils")
+        source = "PVM_RefScan"
+    else:
+        fid = _read_refscan_fid(scan, reco_id)
+        if fid is None:
+            state = f"PVM_RefScanYN {ref_yn}" if ref_yn else "PVM_RefScanYN missing"
+            raise ValueError(f"No embedded water reference stored in {label} ({state}).")
+        source_hash = _source_hash(fid[0::2], fid[1::2])
+        arr = _decode_complex_pairs(fid)
+        if points > 0 and arr.size != points:
+            raise ValueError(
+                f"Embedded reference of {label} has {arr.size} points, expected {points}."
+            )
+        order = ("points",)
+        source = "fid_refscan.64"
+    logger.debug("Embedded reference of %s read from %s, shape %s", label, source, arr.shape)
+
+    points_shift = _points_prior_to_echo(method, acqp)
+    if points_shift:
+        if points_shift >= arr.shape[0]:
+            raise ValueError("points_prior_to_echo exceeds available points.")
+        arr = arr[points_shift:, ...]
+    arr = arr.conj()
+
+    data = arr.reshape((1, 1, 1) + arr.shape)
+    metadata = _metadata_from_scan(scan)
+    metadata["WaterSuppressed"] = False
+    metadata["_source_hash"] = source_hash
     return data.astype(np.complex64, copy=False), order, metadata
 
 
