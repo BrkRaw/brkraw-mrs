@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brkraw-mrs"
-version = "0.3.0rc3"
+version = "0.3.0"
 description = "BrkRaw converter hook for Bruker PRESS SVS NIfTI-MRS outputs (ported from spec2nii)"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -13,7 +13,7 @@ authors = [
   {name = "BrkRaw contributors"}
 ]
 dependencies = [
-  "brkraw>=0.6.1rc5,<0.7",
+  "brkraw>=0.6.1,<0.7",
   "numpy; python_version >= '3.9'",
   "numpy<1.25; python_version < '3.9'",
   "nibabel; python_version >= '3.9'",

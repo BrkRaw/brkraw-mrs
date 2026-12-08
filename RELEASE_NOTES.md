@@ -1,3 +1,19 @@
+# Release v0.3.0
+
+Date: unreleased
+Changes since 0.2.4, the last PyPI release
+
+This release summarises 0.3.0rc1 to 0.3.0rc3 for users upgrading from 0.2.4. The rc sections below are unchanged.
+
+- Requires: brkraw>=0.6.1,<0.7. brkraw 0.5.x is no longer supported; upgrade brkraw together with brkraw-mrs.
+- Compatibility: the metadata wrapper works with brkraw 0.6 (which removed context_map) and keeps its behavior with the arguments the original get_metadata accepts.
+- Fix: PV 360 rawdata.job0 is read with points as the fastest axis (then receivers, averages, repetitions), so each written FID holds the samples of one FID. The 0.3.0rc1 prerelease scrambled FIDs here; reconvert any MRS data made with it.
+- Fix: pre-echo (group delay) points are removed also when PVM_DigShift is absent, as floor(ACQ_RxFilterInfo[0][0]) points from the start of every FID (PV-360.3.x included). PVM_DigShift still takes precedence when present.
+- New: hook argument `reference` on the mrs hook. `brkraw convert ... -H mrs:reference=true` writes the water reference stored in the scan instead of the metabolite signal (default false); the NIfTI-MRS output has WaterSuppressed false. A scan with no stored reference raises an error naming the scan. brkraw writes the stored reference as is and does not check where or when it was acquired.
+- New: every NIfTI-MRS output (metabolite and `reference=true`) carries the header-extension key `SourceDataSHA256`, the SHA-256 of the source samples before processing (complex128, little endian, stored order), for comparing files by hand. brkraw does not compare it.
+- Change: dimension tags no longer repeat DIM_DYN; a second dimension that would get the same tag is tagged DIM_USER_<n>.
+- Unchanged: metabolite conversion without the `reference` argument, data axes, conjugation, and header fields.
+
 # Release v0.3.0rc3
 
 Date: unreleased
