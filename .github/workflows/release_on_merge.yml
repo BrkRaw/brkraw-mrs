@@ -125,4 +125,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ steps.version.outputs.value }}"
-          gh workflow run release.yml -f tag="$tag"
+          # --ref: a release runs with the workflow files of its own tag.
+          gh workflow run release.yml --ref "$tag" -f tag="$tag"
